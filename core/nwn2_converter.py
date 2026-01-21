@@ -7,10 +7,66 @@ import mido
 from collections import defaultdict
 from pathlib import Path
 import os
+import sys
 
 
 # Note names
 NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+
+
+# TKL Output Translations - EMBEDDED
+TKL_TRANSLATIONS = {
+    'en': {
+        'tkl_header': 'MIDI to NWN2 TKL Conversion',
+        'tkl_tempo': 'Tempo: {tempo} (BPM: {bpm}, Multiplier: x{mult})',
+        'tkl_separation': 'Automatic separation: Melody + Accompaniment',
+        'tkl_transpose_auto': 'AUTOMATIC TRANSPOSITION: {count} notes transposed!',
+        'tkl_transpose_logic': 'Logic: Lower 2 octaves (-24), then adjust to range',
+        'tkl_transpose_example': 'A3→A1, F4→F2, F5→F2, C6→C3, D6→D2',
+        'tkl_and_other': '... and {count} more notes',
+        'tkl_melody': 'Main melody',
+        'tkl_accompaniment': 'Accompaniment',
+        'tkl_channel': 'Channel: {channel}, Notes: {count}',
+        'tkl_notes_count': 'Notes: {count}',
+        'tkl_instructions': 'NWN2 INSTRUCTIONS',
+        'tkl_instr_1': '1. Set TEMPO to: {tempo}',
+        'tkl_instr_2': '2. Copy each TRACK_X into the performer Write window',
+        'tkl_instr_3': '3. Use different instruments for each INSTRUMENT_X',
+        'tkl_range': 'Supported note range: C1 to C#3 (26 notes total)',
+        'tkl_auto_transposed': 'Notes outside range were automatically transposed!',
+        'tkl_format': 'FORMAT: Compact without spaces (e.g.: C#3--------F2------)',
+        'tkl_format_benefit': 'Saves space compared to spaced format',
+    },
+    'it': {
+        'tkl_header': 'Conversione MIDI → NWN2 TKL',
+        'tkl_tempo': 'Tempo: {tempo} (BPM: {bpm}, Moltiplicatore: x{mult})',
+        'tkl_separation': 'Separazione automatica: Melodia + Accompagnamento',
+        'tkl_transpose_auto': 'TRASPOSIZIONE AUTOMATICA: {count} note trasposte!',
+        'tkl_transpose_logic': 'Logica: Abbassa 2 ottave (-24), poi aggiusta nel range',
+        'tkl_transpose_example': 'A3→A1, F4→F2, F5→F2, C6→C3, D6→D2',
+        'tkl_and_other': '... e altre {count} note',
+        'tkl_melody': 'Melodia principale',
+        'tkl_accompaniment': 'Accompagnamento',
+        'tkl_channel': 'Canale: {channel}, Note: {count}',
+        'tkl_notes_count': 'Note: {count}',
+        'tkl_instructions': 'ISTRUZIONI PER NWN2',
+        'tkl_instr_1': '1. Imposta TEMPO a: {tempo}',
+        'tkl_instr_2': '2. Copia ogni TRACK_X nella finestra \'Write\' del performer',
+        'tkl_instr_3': '3. Usa strumenti diversi per ogni INSTRUMENT_X',
+        'tkl_range': 'Range note supportate: C1 a C#3 (26 note totali)',
+        'tkl_auto_transposed': 'Le note fuori range sono state automaticamente trasposte!',
+        'tkl_format': 'FORMATO: Compatto senza spazi (es: C#3--------F2------)',
+        'tkl_format_benefit': 'Risparmia spazio rispetto al formato con spazi',
+    }
+}
+
+
+def t(key, lang='en', **kwargs):
+    """Translate key for TKL output"""
+    text = TKL_TRANSLATIONS.get(lang, {}).get(key, key)
+    if kwargs:
+        return text.format(**kwargs)
+    return text
 
 
 class NWN2TKLConverter:
@@ -495,13 +551,13 @@ class NWN2TKLConverter:
         
         mid.save(output_file)
     
-    def convert_to_tkl(self, output_file, separate_melody=False):
+    def convert_to_tkl(self, output_file, separate_melody=False, language='en'):
+        """Convert MIDI to TKL format with multilingual support"""
         self.parse_midi()
         
         if not self.notes_by_track:
-            raise Exception("Nessuna nota trovata nel file MIDI")
+            raise Exception("No notes found in MIDI file" if language == 'en' else "Nessuna nota trovata nel file MIDI")
         
-        # Trova il C o C# più alto per la trasposizione speciale
         self.highest_c = self.find_highest_c_or_csharp()
         
         multiplier = self.calculate_tempo_multiplier()
@@ -509,106 +565,90 @@ class NWN2TKLConverter:
         tkl_tempo = bpm * multiplier
         
         output = []
-        output.append(f"# MIDI to NWN2 TKL Conversion")
-        output.append(f"# Tempo: {tkl_tempo} (BPM: {bpm}, Multiplier: x{multiplier})")
+        output.append(f"# {t('tkl_header', language)}")
+        output.append(f"# {t('tkl_tempo', language, tempo=tkl_tempo, bpm=bpm, mult=multiplier)}")
         
         if separate_melody:
-            output.append(f"# Separazione automatica: Melodia + Accompagnamento")
+            output.append(f"# {t('tkl_separation', language)}")
         
         if self.transposed_notes:
             output.append(f"#")
-            output.append(f"# ✓ TRASPOSIZIONE AUTOMATICA: {len(self.transposed_notes)} note trasposte!")
-            output.append(f"#   Logica: Abbassa 2 ottave (-24), poi aggiusta nel range")
+            output.append(f"# ✓ {t('tkl_transpose_auto', language, count=len(self.transposed_notes))}")
+            output.append(f"#   {t('tkl_transpose_logic', language)}")
             output.append(f"#")
-            shown = 0
             for original, transposed in sorted(self.transposed_notes.items())[:10]:
                 output.append(f"#   {original} → {transposed}")
-                shown += 1
             if len(self.transposed_notes) > 10:
-                output.append(f"#   ... e altre {len(self.transposed_notes) - 10} trasposizioni")
+                output.append(f"#   {t('tkl_and_other', language, count=len(self.transposed_notes) - 10)}")
             output.append(f"#")
-            output.append(f"# A3→A1, F4→F2, F5→F2, C6→C3, D6→D2")
+            output.append(f"# {t('tkl_transpose_example', language)}")
         
         output.append("")
         
         if separate_melody:
-            # SEPARAZIONE AUTOMATICA
             melody_notes, accompaniment_notes = self.separate_melody_accompaniment()
             
             if melody_notes and accompaniment_notes:
-                output.append(f"INSTRUMENT_1  # Melodia principale")
-                output.append(f"# Notes: {len(melody_notes)}")
+                output.append(f"INSTRUMENT_1  # {t('tkl_melody', language)}")
+                output.append(f"# {t('tkl_notes_count', language, count=len(melody_notes))}")
                 output.append("")
                 
                 melody_track = self.build_tkl_track(melody_notes, multiplier)
-                
                 output.append(f"TRACK_1:")
                 
-                # Build accompagnamento
                 accompaniment_track = self.build_tkl_track(accompaniment_notes, multiplier)
-                
-                # PADDA per farle combaciare (conta ripetizioni!)
                 melody_track, accompaniment_track = self.pad_tracks_to_match(melody_track, accompaniment_track)
                 
                 output.append(melody_track)
                 output.append("")
                 output.append("")
                 
-                output.append(f"INSTRUMENT_2  # Accompagnamento")
-                output.append(f"# Notes: {len(accompaniment_notes)}")
+                output.append(f"INSTRUMENT_2  # {t('tkl_accompaniment', language)}")
+                output.append(f"# {t('tkl_notes_count', language, count=len(accompaniment_notes))}")
                 output.append("")
                 output.append(f"TRACK_1:")
                 output.append(accompaniment_track)
                 output.append("")
             else:
-                # Fallback se separazione non funziona
                 channels = self.organize_by_channel()
                 for inst_idx, (channel, notes) in enumerate(sorted(channels.items()), start=1):
                     output.append(f"INSTRUMENT_{inst_idx}")
-                    output.append(f"# Channel: {channel}, Notes: {len(notes)}")
+                    output.append(f"# {t('tkl_channel', language, channel=channel, count=len(notes))}")
                     output.append("")
-                    
                     tkl_track = self.build_tkl_track(notes, multiplier)
-                    
                     output.append(f"TRACK_1:")
                     output.append(tkl_track)
                     output.append("")
                     output.append("")
         else:
-            # MODALITÀ NORMALE (canali separati)
             channels = self.organize_by_channel()
             
             for inst_idx, (channel, notes) in enumerate(sorted(channels.items()), start=1):
                 output.append(f"INSTRUMENT_{inst_idx}")
-                output.append(f"# Channel: {channel}, Notes: {len(notes)}")
+                output.append(f"# {t('tkl_channel', language, channel=channel, count=len(notes))}")
                 output.append("")
-                
                 tkl_track = self.build_tkl_track(notes, multiplier)
-                
                 output.append(f"TRACK_1:")
                 output.append(tkl_track)
                 output.append("")
                 output.append("")
         
         output.append("")
-        output.append("# === ISTRUZIONI NWN2 ===")
-        output.append(f"# 1. Imposta TEMPO a: {tkl_tempo}")
-        output.append(f"# 2. Copia ogni TRACK_X nella finestra 'Write' del performer")
-        output.append(f"# 3. Usa strumenti diversi per ogni INSTRUMENT_X")
+        output.append(f"# === {t('tkl_instructions', language)} ===")
+        output.append(f"# {t('tkl_instr_1', language, tempo=tkl_tempo)}")
+        output.append(f"# {t('tkl_instr_2', language)}")
+        output.append(f"# {t('tkl_instr_3', language)}")
         output.append(f"#")
-        output.append(f"# Range note supportate: C1 a C#3 (26 note totali)")
-        output.append(f"# Le note fuori range sono state automaticamente trasposte!")
+        output.append(f"# {t('tkl_range', language)}")
+        output.append(f"# {t('tkl_auto_transposed', language)}")
         output.append(f"#")
-        output.append(f"# FORMATO: Compatto senza spazi (es: C#3--------F2------)")
-        output.append(f"# Risparmia spazio rispetto al formato con spazi")
+        output.append(f"# {t('tkl_format', language)}")
+        output.append(f"# {t('tkl_format_benefit', language)}")
         
         with open(output_file, 'w', encoding='utf-8') as f:
             f.write('\n'.join(output))
         
-        # Genera MIDI per preview/test
         midi_output_file = output_file.replace('.tkl.txt', '.nwn2.mid')
         self.write_nwn2_midi(midi_output_file)
         
         return output_file, midi_output_file, tkl_tempo, len(self.transposed_notes)
-
-

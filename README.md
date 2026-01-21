@@ -625,6 +625,8 @@ SOFTWARE.
 
 - Professional mobile developer (Flutter, Kotlin Jetpack Compose, SwiftUI)
 - Passionate about creative writing, tabletop gaming, and fantasy roleplay
+- 20 years of experience managing play-by-forum RPG communities
+- Head Dungeon Master for BGTSCC Neverwinter Nights 2 community
 
 ---
 

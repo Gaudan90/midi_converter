@@ -367,6 +367,9 @@ class ConverterApp:
         try:
             output_dir = self.output_dir or str(Path(self.input_file).parent)
             
+            # Get current language for TKL output
+            current_language = get_language()
+            
             # Check if audio
             ext = Path(self.input_file).suffix.lower()
             if ext in ['.mp3', '.wav', '.flac', '.ogg']:
@@ -386,7 +389,10 @@ class ConverterApp:
                 tkl_file = os.path.join(output_dir, f"{base_name}_nwn2.tkl.txt")
                 
                 separate = self.separate_melody.get()
-                tkl_file, midi_out, tempo, transposed = converter.convert_to_tkl(tkl_file, separate)
+                # Pass language to converter!
+                tkl_file, midi_out, tempo, transposed = converter.convert_to_tkl(
+                    tkl_file, separate, language=current_language
+                )
                 
                 info = f"✓ {t('tempo')}: {tempo}"
                 if transposed > 0:
