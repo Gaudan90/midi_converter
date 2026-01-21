@@ -1,0 +1,614 @@
+"""
+NWN2 TKL Converter
+Converts MIDI files to TKL format for Neverwinter Nights 2
+EXACT 1:1 COPY from original midi_to_tkl_gui_stunning.py
+"""
+import mido
+from collections import defaultdict
+from pathlib import Path
+import os
+
+
+# Note names
+NOTE_NAMES = ['C', 'C#', 'D', 'D#', 'E', 'F', 'F#', 'G', 'G#', 'A', 'A#', 'B']
+
+
+class NWN2TKLConverter:
+    """Convertitore per NWN2 Performer con Auto-Transpose"""
+    
+    VERSION = "6.0.2-UI-FIX"  # VERIFICA VERSIONE!
+    MIN_NOTE = 24
+    MAX_NOTE = 49
+    MAX_TRACK_LENGTH = 5000
+    
+    def __init__(self, midi_file):
+        self.midi = mido.MidiFile(midi_file)
+        self.ticks_per_beat = self.midi.ticks_per_beat
+        self.notes_by_track = defaultdict(list)
+        self.tempo = 500000
+        self.transposed_notes = {}
+        print(f"[NWN2 Converter] Versione: {self.VERSION}")  # DEBUG!
+    
+    def find_highest_c_or_csharp(self):
+        """Trova la nota C o C# più alta in tutto il MIDI
+        
+        Returns:
+            int: MIDI number della nota C/C# più alta, o None se non ci sono C/C#
+        """
+        highest = None
+        
+        for track_notes in self.notes_by_track.values():
+            for note_data in track_notes:
+                note = note_data['note']
+                note_class = note % 12  # 0=C, 1=C#
+                
+                if note_class == 0 or note_class == 1:  # C o C#
+                    if highest is None or note > highest:
+                        highest = note
+        
+        return highest
+    
+    def transpose_to_range(self, note, highest_c=None):
+        """Trasposizione con logica speciale per C/C#
+        
+        LOGICA:
+        - Se C3 o C#3 esistono GIÀ nel MIDI originale → NON toccarli!
+        - C e C# altri: Il più alto diventa C3/C#3, gli altri scalano di conseguenza
+        - Altre note: Abbassa di 2 ottave (-24), poi aggiusta nel range
+        
+        Args:
+            note: MIDI note number
+            highest_c: MIDI number del C/C# più alto (per calcolare offset)
+        
+        Esempi:
+        - C4, C5, C6 → C6→C3, C5→C2, C4→C2
+        - C#3, C#5, C#6 → C#3→C#3 (originale!), C#6→C#3, C#5→C#2
+        - F4 (65) → -24 = 41 → F2 ✓
+        - A3 (57) → -24 = 33 → A1 ✓
+        """
+        original_note = note
+        note_class = note % 12  # 0=C, 1=C#, 2=D, etc
+        
+        # ECCEZIONE: C3 e C#3 originali NON si toccano!
+        if note == 48 or note == 49:  # C3 o C#3 originale
+            return note  # Lascia intatto!
+        
+        # LOGICA SPECIALE per C e C# (esclusi C3/C#3 originali)
+        if (note_class == 0 or note_class == 1) and highest_c is not None:
+            # Il C/C# più alto deve diventare C3 (48) o C#3 (49)
+            target_note = 48 if note_class == 0 else 49  # C3 o C#3
+            
+            # Calcola l'offset dal C/C# più alto
+            offset_from_highest = highest_c - target_note
+            
+            # Applica lo stesso offset a questa nota
+            transposed = note - offset_from_highest
+            
+            # Assicurati che sia nel range (ma minimo C2 per C, C#2 per C#)
+            min_target = 36 if note_class == 0 else 37  # C2 o C#2
+            
+            while transposed > self.MAX_NOTE:
+                transposed -= 12
+            
+            # Per C/C#: minimo C2/C#2 invece di C1/C#1
+            if transposed < min_target:
+                transposed = min_target
+        
+        else:
+            # LOGICA NORMALE per altre note
+            # Se già nel range, non toccare
+            if self.MIN_NOTE <= note <= self.MAX_NOTE:
+                return note
+            
+            # Abbassa di 2 ottave per default
+            transposed = note - 24
+            
+            # Se va oltre C#3 (49), abbassa di una ottava in più
+            while transposed > self.MAX_NOTE:
+                transposed -= 12
+            
+            # Se va sotto C1 (24), alza di ottave finché rientra
+            while transposed < self.MIN_NOTE:
+                transposed += 12
+        
+        # Traccia trasposizione
+        if transposed != original_note:
+            original_name = self.get_note_name_for_display(original_note)
+            transposed_name = self.get_note_name_for_display(transposed)
+            self.transposed_notes[original_name] = transposed_name
+        
+        return transposed
+    
+    def midi_note_to_name(self, note):
+        if note < self.MIN_NOTE or note > self.MAX_NOTE:
+            note = self.transpose_to_range(note, highest_c=getattr(self, 'highest_c', None))
+            
+        octave = (note // 12) - 1
+        note_name = NOTE_NAMES[note % 12]
+        return f"{note_name}{octave}"
+    
+    def get_note_name_for_display(self, midi_note):
+        octave = (midi_note // 12) - 1
+        note_name = NOTE_NAMES[midi_note % 12]
+        return f"{note_name}{octave}"
+    
+    def parse_midi(self):
+        for track_idx, track in enumerate(self.midi.tracks):
+            current_time = 0
+            active_notes = {}
+            
+            for msg in track:
+                current_time += msg.time
+                
+                if msg.type == 'set_tempo':
+                    self.tempo = msg.tempo
+                
+                if msg.type == 'note_on' and msg.velocity > 0:
+                    active_notes[msg.note] = current_time
+                
+                elif (msg.type == 'note_off' or 
+                      (msg.type == 'note_on' and msg.velocity == 0)):
+                    if msg.note in active_notes:
+                        start_time = active_notes.pop(msg.note)
+                        duration = current_time - start_time
+                        
+                        self.notes_by_track[track_idx].append({
+                            'note': msg.note,
+                            'start': start_time,
+                            'duration': duration,
+                            'channel': msg.channel
+                        })
+        
+        return self.notes_by_track
+    
+    def calculate_tempo_multiplier(self):
+        if not self.notes_by_track:
+            return 4
+        
+        min_duration = float('inf')
+        for track_notes in self.notes_by_track.values():
+            for note_data in track_notes:
+                if note_data['duration'] > 0:
+                    min_duration = min(min_duration, note_data['duration'])
+        
+        if min_duration == float('inf'):
+            return 4
+        
+        units_per_beat = self.ticks_per_beat / min_duration
+        
+        # LIMITA a x16 per output più compatto!
+        # Note molto corte verranno quantizzate, ma il TKL sarà gestibile
+        possible_multipliers = [1, 2, 3, 4, 6, 8, 12, 16]
+        
+        for mult in possible_multipliers:
+            if units_per_beat <= mult:
+                return mult
+        
+        # MAX 16 invece di 64!
+        return 16
+    
+    def ticks_to_tkl_units(self, ticks, multiplier):
+        beats = ticks / self.ticks_per_beat
+        units = beats * multiplier
+        return max(1, round(units))
+    
+    def build_tkl_track(self, notes, multiplier):
+        """Costruisce traccia TKL in formato COMPATTO con supporto ACCORDI
+        
+        NUOVO: Gestisce accordi (note simultanee)
+        - Note allo stesso tempo → scritte insieme: A1B1C1---
+        - Note in tempi diversi → separate: A1---B1---
+        """
+        if not notes:
+            return ""
+        
+        sorted_notes = sorted(notes, key=lambda x: (x['start'], x['note']))
+        
+        # Raggruppa note per tempo di inizio CON TOLLERANZA
+        # ARPEGGI: Note che iniziano entro 100 ticks sono considerate "vicine"
+        # (gli arpeggi musicali hanno note sfalsate di pochi tick)
+        TIME_TOLERANCE = 100  # Aumentato da 20 a 100!
+        
+        note_groups = []
+        current_group = []
+        group_last_time = None  # Tempo dell'ULTIMA nota del gruppo (non la prima!)
+        
+        for note_data in sorted_notes:
+            note_start = note_data['start']
+            
+            if group_last_time is None:
+                # Primo gruppo
+                group_last_time = note_start
+                current_group = [note_data]
+            elif abs(note_start - group_last_time) <= TIME_TOLERANCE:
+                # Nota vicina all'ULTIMA del gruppo corrente → CATENA!
+                current_group.append(note_data)
+                group_last_time = note_start  # Aggiorna con questa nota
+            else:
+                # Nota troppo lontana dall'ultima, crea nuovo gruppo
+                note_groups.append({
+                    'start': current_group[0]['start'],  # Usa start della prima nota
+                    'notes': current_group
+                })
+                group_last_time = note_start
+                current_group = [note_data]
+        
+        # Aggiungi ultimo gruppo
+        if current_group:
+            note_groups.append({
+                'start': current_group[0]['start'],  # Usa start della prima nota del gruppo
+                'notes': current_group
+            })
+        
+        tkl_sequence = []
+        last_time = 0
+        
+        for group in note_groups:
+            start_time = group['start']
+            notes_at_time = group['notes']
+            
+            # Aggiungi pause prima di queste note
+            gap = start_time - last_time
+            if gap > 0:
+                pause_units = self.ticks_to_tkl_units(gap, multiplier)
+                tkl_sequence.extend(['-'] * pause_units)
+            
+            # Se ci sono 2+ note vicine → controlla durate con logica intelligente
+            if len(notes_at_time) >= 2:
+                durations = [n['duration'] for n in notes_at_time]
+                max_duration = max(durations)  # Calcola SEMPRE (serve dopo!)
+                min_duration = min(durations)
+                
+                # LOGICA INTELLIGENTE per durate:
+                # 1. Se le note iniziano MOLTO vicine (< 50 tick dalla prima alla ultima)
+                #    → SEMPRE compatte (ignora durate)
+                # 2. Altrimenti, usa tolleranza 50% (arpeggi hanno durate variate)
+                
+                time_span = notes_at_time[-1]['start'] - notes_at_time[0]['start']
+                
+                if time_span < 50:
+                    # Note MOLTO vicine → sempre compatte!
+                    same_duration = True
+                else:
+                    # Note più sparse → controlla durate con tolleranza 50%
+                    tolerance = max(50, max_duration * 0.50)  # 50% o 50 ticks
+                    same_duration = (max_duration - min_duration) <= tolerance
+                
+                if same_duration:
+                    # ARPEGGIO COMPATTO: tutte le note insieme
+                    chord_notes = [self.midi_note_to_name(n['note']) for n in notes_at_time]
+                    tkl_sequence.append(''.join(chord_notes))
+                    
+                    # Durata: usa la più lunga
+                    duration = max_duration
+                    duration_units = self.ticks_to_tkl_units(duration, multiplier)
+                    
+                    if duration_units > 1:
+                        tkl_sequence.extend(['-'] * (duration_units - 1))
+                    
+                    last_time = start_time + duration
+                else:
+                    # Durate diverse → scrivi separatamente
+                    for note_data in notes_at_time:
+                        note_name = self.midi_note_to_name(note_data['note'])
+                        note_units = self.ticks_to_tkl_units(note_data['duration'], multiplier)
+                        tkl_sequence.append(note_name)
+                        
+                        if note_units > 1:
+                            tkl_sequence.extend(['-'] * (note_units - 1))
+                        
+                        last_time = start_time + note_data['duration']
+            else:
+                # Nota singola
+                note_data = notes_at_time[0]
+                note_name = self.midi_note_to_name(note_data['note'])
+                note_units = self.ticks_to_tkl_units(note_data['duration'], multiplier)
+                tkl_sequence.append(note_name)
+                
+                if note_units > 1:
+                    tkl_sequence.extend(['-'] * (note_units - 1))
+                
+                last_time = start_time + note_data['duration']
+        
+        # FORMATO COMPATTO: C#3--------F2------ (no spazi)
+        return ''.join(tkl_sequence)
+    
+    def separate_melody_accompaniment(self):
+        """Separa intelligentemente melodia da accompagnamento
+        
+        CRITERI:
+        - Melodia: note più alte, più movimento, meno accordi
+        - Accompagnamento: note più basse, più accordi, pattern ripetitivi
+        
+        Returns:
+            (melody_notes, accompaniment_notes)
+        """
+        all_notes = []
+        for track_notes in self.notes_by_track.values():
+            all_notes.extend(track_notes)
+        
+        if not all_notes:
+            return [], []
+        
+        # Ordina per tempo
+        all_notes.sort(key=lambda x: x['start'])
+        
+        # Raggruppa note simultanee (entro 50 tick)
+        TIME_WINDOW = 50
+        groups = []
+        current_group = []
+        current_time = None
+        
+        for note in all_notes:
+            if current_time is None or note['start'] - current_time <= TIME_WINDOW:
+                current_group.append(note)
+                current_time = note['start'] if current_time is None else current_time
+            else:
+                if current_group:
+                    groups.append(current_group)
+                current_group = [note]
+                current_time = note['start']
+        
+        if current_group:
+            groups.append(current_group)
+        
+        # Analizza ogni gruppo
+        melody_notes = []
+        accompaniment_notes = []
+        
+        for group in groups:
+            if len(group) == 1:
+                # Nota singola → probabilmente melodia
+                melody_notes.append(group[0])
+            elif len(group) >= 3:
+                # 3+ note → probabilmente accordo/accompagnamento
+                accompaniment_notes.extend(group)
+            else:
+                # 2 note → guarda quale è più alta
+                sorted_by_pitch = sorted(group, key=lambda x: x['note'], reverse=True)
+                melody_notes.append(sorted_by_pitch[0])  # La più alta
+                if len(sorted_by_pitch) > 1:
+                    accompaniment_notes.extend(sorted_by_pitch[1:])  # Le altre
+        
+        return melody_notes, accompaniment_notes
+    
+    def calculate_true_length(self, tkl_track):
+        """Calcola la lunghezza vera di una track considerando ripetizioni
+        
+        In NWN2: F2---F2---F2--- dura PIÙ di F2---------
+        perché ogni nota consuma spazio extra!
+        
+        Returns:
+            Numero di "unità temporali" effettive
+        """
+        length = 0
+        i = 0
+        while i < len(tkl_track):
+            char = tkl_track[i]
+            if char == '-':
+                length += 1
+                i += 1
+            else:
+                # È una nota (può essere C#3, F2, etc)
+                note_str = char
+                i += 1
+                # Continua a leggere finché fa parte della nota
+                while i < len(tkl_track) and tkl_track[i] not in ['-'] and (tkl_track[i].isdigit() or tkl_track[i] == '#'):
+                    note_str += tkl_track[i]
+                    i += 1
+                
+                # Una nota conta come 1 unità temporale
+                length += 1
+        
+        return length
+    
+    def pad_tracks_to_match(self, track1, track2):
+        """Padda entrambe le track alla stessa lunghezza "vera"
+        
+        Considera che note ripetute occupano più spazio!
+        """
+        len1 = self.calculate_true_length(track1)
+        len2 = self.calculate_true_length(track2)
+        
+        if len1 < len2:
+            # Padda track1
+            diff = len2 - len1
+            track1 += '-' * diff
+        elif len2 < len1:
+            # Padda track2
+            diff = len1 - len2
+            track2 += '-' * diff
+        
+        return track1, track2
+    
+    def organize_by_channel(self):
+        channels = defaultdict(list)
+        
+        for track_notes in self.notes_by_track.values():
+            for note_data in track_notes:
+                channels[note_data['channel']].append(note_data)
+        
+        return channels
+    
+    def calculate_bpm(self):
+        return round(60000000 / self.tempo)
+    
+    def write_nwn2_midi(self, output_file):
+        """Genera MIDI con note trasposte per NWN2 (per preview/test)
+        
+        Questo MIDI permette di ascoltare come suonerà in NWN2
+        senza dover testare in-game!
+        """
+        mid = mido.MidiFile(ticks_per_beat=self.ticks_per_beat)
+        track = mido.MidiTrack()
+        mid.tracks.append(track)
+        
+        # Imposta tempo
+        track.append(mido.MetaMessage('set_tempo', tempo=self.tempo))
+        
+        # Raccogli tutte le note e le traspone per NWN2
+        all_notes = []
+        for track_notes in self.notes_by_track.values():
+            for note_data in track_notes:
+                # Trasponi la nota nel range NWN2
+                original_note = note_data['note']
+                if original_note < self.MIN_NOTE or original_note > self.MAX_NOTE:
+                    transposed_note = self.transpose_to_range(original_note, highest_c=self.highest_c)
+                else:
+                    transposed_note = original_note
+                
+                all_notes.append({
+                    'note': transposed_note,
+                    'start': note_data['start'],
+                    'duration': note_data['duration'],
+                    'channel': note_data['channel']
+                })
+        
+        # Ordina per tempo di inizio
+        all_notes.sort(key=lambda x: x['start'])
+        
+        # Crea eventi MIDI
+        current_time = 0
+        for note_data in all_notes:
+            # Calcola delta time
+            delta = note_data['start'] - current_time
+            
+            # Note ON
+            track.append(mido.Message(
+                'note_on',
+                note=note_data['note'],
+                velocity=64,
+                time=delta,
+                channel=note_data['channel']
+            ))
+            
+            # Note OFF
+            track.append(mido.Message(
+                'note_off',
+                note=note_data['note'],
+                velocity=0,
+                time=note_data['duration'],
+                channel=note_data['channel']
+            ))
+            
+            current_time = note_data['start']
+        
+        mid.save(output_file)
+    
+    def convert_to_tkl(self, output_file, separate_melody=False):
+        self.parse_midi()
+        
+        if not self.notes_by_track:
+            raise Exception("Nessuna nota trovata nel file MIDI")
+        
+        # Trova il C o C# più alto per la trasposizione speciale
+        self.highest_c = self.find_highest_c_or_csharp()
+        
+        multiplier = self.calculate_tempo_multiplier()
+        bpm = self.calculate_bpm()
+        tkl_tempo = bpm * multiplier
+        
+        output = []
+        output.append(f"# MIDI to NWN2 TKL Conversion")
+        output.append(f"# Tempo: {tkl_tempo} (BPM: {bpm}, Multiplier: x{multiplier})")
+        
+        if separate_melody:
+            output.append(f"# Separazione automatica: Melodia + Accompagnamento")
+        
+        if self.transposed_notes:
+            output.append(f"#")
+            output.append(f"# ✓ TRASPOSIZIONE AUTOMATICA: {len(self.transposed_notes)} note trasposte!")
+            output.append(f"#   Logica: Abbassa 2 ottave (-24), poi aggiusta nel range")
+            output.append(f"#")
+            shown = 0
+            for original, transposed in sorted(self.transposed_notes.items())[:10]:
+                output.append(f"#   {original} → {transposed}")
+                shown += 1
+            if len(self.transposed_notes) > 10:
+                output.append(f"#   ... e altre {len(self.transposed_notes) - 10} trasposizioni")
+            output.append(f"#")
+            output.append(f"# A3→A1, F4→F2, F5→F2, C6→C3, D6→D2")
+        
+        output.append("")
+        
+        if separate_melody:
+            # SEPARAZIONE AUTOMATICA
+            melody_notes, accompaniment_notes = self.separate_melody_accompaniment()
+            
+            if melody_notes and accompaniment_notes:
+                output.append(f"INSTRUMENT_1  # Melodia principale")
+                output.append(f"# Notes: {len(melody_notes)}")
+                output.append("")
+                
+                melody_track = self.build_tkl_track(melody_notes, multiplier)
+                
+                output.append(f"TRACK_1:")
+                
+                # Build accompagnamento
+                accompaniment_track = self.build_tkl_track(accompaniment_notes, multiplier)
+                
+                # PADDA per farle combaciare (conta ripetizioni!)
+                melody_track, accompaniment_track = self.pad_tracks_to_match(melody_track, accompaniment_track)
+                
+                output.append(melody_track)
+                output.append("")
+                output.append("")
+                
+                output.append(f"INSTRUMENT_2  # Accompagnamento")
+                output.append(f"# Notes: {len(accompaniment_notes)}")
+                output.append("")
+                output.append(f"TRACK_1:")
+                output.append(accompaniment_track)
+                output.append("")
+            else:
+                # Fallback se separazione non funziona
+                channels = self.organize_by_channel()
+                for inst_idx, (channel, notes) in enumerate(sorted(channels.items()), start=1):
+                    output.append(f"INSTRUMENT_{inst_idx}")
+                    output.append(f"# Channel: {channel}, Notes: {len(notes)}")
+                    output.append("")
+                    
+                    tkl_track = self.build_tkl_track(notes, multiplier)
+                    
+                    output.append(f"TRACK_1:")
+                    output.append(tkl_track)
+                    output.append("")
+                    output.append("")
+        else:
+            # MODALITÀ NORMALE (canali separati)
+            channels = self.organize_by_channel()
+            
+            for inst_idx, (channel, notes) in enumerate(sorted(channels.items()), start=1):
+                output.append(f"INSTRUMENT_{inst_idx}")
+                output.append(f"# Channel: {channel}, Notes: {len(notes)}")
+                output.append("")
+                
+                tkl_track = self.build_tkl_track(notes, multiplier)
+                
+                output.append(f"TRACK_1:")
+                output.append(tkl_track)
+                output.append("")
+                output.append("")
+        
+        output.append("")
+        output.append("# === ISTRUZIONI NWN2 ===")
+        output.append(f"# 1. Imposta TEMPO a: {tkl_tempo}")
+        output.append(f"# 2. Copia ogni TRACK_X nella finestra 'Write' del performer")
+        output.append(f"# 3. Usa strumenti diversi per ogni INSTRUMENT_X")
+        output.append(f"#")
+        output.append(f"# Range note supportate: C1 a C#3 (26 note totali)")
+        output.append(f"# Le note fuori range sono state automaticamente trasposte!")
+        output.append(f"#")
+        output.append(f"# FORMATO: Compatto senza spazi (es: C#3--------F2------)")
+        output.append(f"# Risparmia spazio rispetto al formato con spazi")
+        
+        with open(output_file, 'w', encoding='utf-8') as f:
+            f.write('\n'.join(output))
+        
+        # Genera MIDI per preview/test
+        midi_output_file = output_file.replace('.tkl.txt', '.nwn2.mid')
+        self.write_nwn2_midi(midi_output_file)
+        
+        return output_file, midi_output_file, tkl_tempo, len(self.transposed_notes)
+
+
