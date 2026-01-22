@@ -389,6 +389,8 @@ class NWN2TKLConverter:
     def build_tkl_multi_tracks(self, notes, multiplier, max_tracks=3):
         """Costruisce fino a 3 tracce separate per note simultanee
         
+        FIXED: Sincronizzazione perfetta - tutte le tracce avanzano insieme
+        
         Separa note simultanee su tracce diverse invece di scriverle compatte.
         NWN2 supporta fino a 3 TRACK per INSTRUMENT.
         
@@ -442,7 +444,7 @@ class NWN2TKLConverter:
             start_time = group['start']
             notes_at_time = group['notes']
             
-            # Calcola pause prima di queste note
+            # Calcola pause prima di queste note (COMUNE A TUTTE LE TRACCE)
             gap = start_time - last_time
             gap_units = self.ticks_to_tkl_units(gap, multiplier) if gap > 0 else 0
             
@@ -452,39 +454,55 @@ class NWN2TKLConverter:
             # Prendi max max_tracks note (scarta le altre se più di 3)
             selected_notes = sorted_group[:max_tracks]
             
-            # Calcola durata massima del gruppo
-            max_duration = max(n['duration'] for n in selected_notes)
+            # CRITICAL FIX: Usa la durata massima di TUTTO il gruppo originale
+            # non solo delle note selezionate!
+            max_duration = max(n['duration'] for n in notes_at_time)
             duration_units = self.ticks_to_tkl_units(max_duration, multiplier)
             
-            # Per ogni traccia
-            for track_idx in range(max_tracks):
-                # Aggiungi pause iniziali
-                if gap_units > 0:
+            # AGGIUNGI GAP A TUTTE LE TRACCE (prima di aggiungere le note)
+            if gap_units > 0:
+                for track_idx in range(max_tracks):
                     tracks[track_idx].extend(['-'] * gap_units)
-                
+            
+            # AGGIUNGI NOTE/PAUSE A TUTTE LE TRACCE (con STESSA durata)
+            for track_idx in range(max_tracks):
                 # Se c'è una nota per questa traccia
                 if track_idx < len(selected_notes):
                     note_data = selected_notes[track_idx]
                     note_name = self.midi_note_to_name(note_data['note'])
                     tracks[track_idx].append(note_name)
                     
-                    # Aggiungi pause per durata
+                    # Aggiungi pause per durata (STESSA per tutte!)
                     if duration_units > 1:
                         tracks[track_idx].extend(['-'] * (duration_units - 1))
                 else:
-                    # Nessuna nota, solo pause per sincronizzare
+                    # Nessuna nota, solo pause per mantenere sincronizzazione
+                    # CRITICAL: Usa STESSA duration_units di chi ha le note!
                     tracks[track_idx].extend(['-'] * duration_units)
             
+            # Aggiorna last_time UNA SOLA VOLTA (fuori dal loop tracce)
             last_time = start_time + max_duration
         
-        # Converti liste in stringhe e rimuovi tracce vuote
+        # Verifica sincronizzazione finale (tutte devono avere stessa lunghezza)
+        track_lengths = [len(t) for t in tracks]
+        if len(set(track_lengths)) > 1:
+            # SAFETY: Se per qualche motivo non sono sincronizzate, allinea
+            max_length = max(track_lengths)
+            for track in tracks:
+                while len(track) < max_length:
+                    track.append('-')
+        
+        # Converti liste in stringhe e rimuovi tracce COMPLETAMENTE vuote
         tkl_tracks = []
         for track in tracks:
             if track and any(item != '-' for item in track):
                 tkl_tracks.append(''.join(track))
+            else:
+                # Anche tracce vuote devono essere incluse per mantenere sync
+                tkl_tracks.append(''.join(track) if track else '-' * len(tracks[0]))
         
         # Se nessuna traccia ha note, ritorna almeno una traccia vuota
-        if not tkl_tracks:
+        if not tkl_tracks or all(t == '' for t in tkl_tracks):
             tkl_tracks = ['']
         
         return tkl_tracks
