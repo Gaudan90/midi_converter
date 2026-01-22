@@ -50,6 +50,7 @@ class ConverterApp:
         """Create variables"""
         self.output_format = tk.StringVar(value="nwn2")
         self.separate_melody = tk.BooleanVar(value=False)
+        self.multi_track = tk.BooleanVar(value=False)
         self.language_var = tk.StringVar(value=get_language())
     
     def change_language(self, *args):
@@ -247,7 +248,7 @@ class ConverterApp:
         tk.Frame(content, bg=COLORS['bg_gradient_start'], height=30).pack()
         
         # === OPTIONS CARD ===
-        options_card = GlassCard(content, width=900, height=120,
+        options_card = GlassCard(content, width=900, height=200,
                                 bg=COLORS['bg_gradient_start'])
         options_card.pack(pady=15)
         
@@ -283,6 +284,26 @@ class ConverterApp:
             justify='left'
         )
         options_card.create_window(65, 85, anchor='nw', window=melody_desc)
+        
+        # Multi-Track checkbox
+        multitrack_check = ttk.Checkbutton(
+            options_card,
+            text=t('multi_track'),
+            variable=self.multi_track,
+            style="Neon.TCheckbutton"
+        )
+        options_card.create_window(40, 120, anchor='nw', window=multitrack_check)
+        
+        multitrack_desc = tk.Label(
+            options_card,
+            text=t('multi_track_desc'),
+            bg=COLORS['card_bg'],
+            fg=COLORS['text_secondary'],
+            font=('Segoe UI', 9),
+            wraplength=800,
+            justify='left'
+        )
+        options_card.create_window(65, 145, anchor='nw', window=multitrack_desc)
         
         # === CONVERT BUTTON ===
         tk.Frame(content, bg=COLORS['bg_gradient_start'], height=20).pack()
@@ -389,9 +410,11 @@ class ConverterApp:
                 tkl_file = os.path.join(output_dir, f"{base_name}_nwn2.tkl.txt")
                 
                 separate = self.separate_melody.get()
-                # Pass language to converter!
+                multi_track = self.multi_track.get()
+                
+                # Pass language and multi_track to converter!
                 tkl_file, midi_out, tempo, transposed = converter.convert_to_tkl(
-                    tkl_file, separate, language=current_language
+                    tkl_file, separate, multi_track, language=current_language
                 )
                 
                 info = f"✓ {t('tempo')}: {tempo}"
@@ -399,6 +422,8 @@ class ConverterApp:
                     info += f"\n✓ {transposed} {t('transposed')}"
                 if separate:
                     info += "\n✓ Melody + Accompaniment"
+                if multi_track:
+                    info += "\n✓ Multi-Track Output"
                 info += f"\n✓ {t('midi_preview')}: {Path(midi_out).name}"
                 
                 self.show_success([tkl_file, midi_out], info)

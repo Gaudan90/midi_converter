@@ -107,8 +107,9 @@ class NWN2TKLConverter:
     def transpose_to_range(self, note, highest_c=None):
         """Trasposizione con logica speciale per C/C#
         
-        LOGICA:
-        - Se C3 o C#3 esistono GIÀ nel MIDI originale → NON toccarli!
+        NUOVA LOGICA:
+        - Se C3 o C#3 sono ORIGINALI nel MIDI → abbassali a C2/C#2
+        - Se C6/C#6 vengono trasposti a C3/C#3 → lasciali C3/C#3 
         - C e C# altri: Il più alto diventa C3/C#3, gli altri scalano di conseguenza
         - Altre note: Abbassa di 2 ottave (-24), poi aggiusta nel range
         
@@ -117,19 +118,35 @@ class NWN2TKLConverter:
             highest_c: MIDI number del C/C# più alto (per calcolare offset)
         
         Esempi:
-        - C4, C5, C6 → C6→C3, C5→C2, C4→C2
-        - C#3, C#5, C#6 → C#3→C#3 (originale!), C#6→C#3, C#5→C#2
+        - C3 originale → C2 (abbassato!)
+        - C#3 originale → C#2 (abbassato!)
+        - C6 → trasposto a C3 → rimane C3
+        - C#6 → trasposto a C#3 → rimane C#3
         - F4 (65) → -24 = 41 → F2 ✓
-        - A3 (57) → -24 = 33 → A1 ✓
         """
         original_note = note
         note_class = note % 12  # 0=C, 1=C#, 2=D, etc
         
-        # ECCEZIONE: C3 e C#3 originali NON si toccano!
-        if note == 48 or note == 49:  # C3 o C#3 originale
-            return note  # Lascia intatto!
+        # NUOVA LOGICA: C3 e C#3 originali vengono abbassati di un'ottava
+        if note == 48:  # C3 originale
+            transposed = 36  # Abbassa a C2
+            # Traccia trasposizione
+            if transposed != original_note:
+                original_name = self.get_note_name_for_display(original_note)
+                transposed_name = self.get_note_name_for_display(transposed)
+                self.transposed_notes[original_name] = transposed_name
+            return transposed
+            
+        if note == 49:  # C#3 originale
+            transposed = 37  # Abbassa a C#2
+            # Traccia trasposizione
+            if transposed != original_note:
+                original_name = self.get_note_name_for_display(original_note)
+                transposed_name = self.get_note_name_for_display(transposed)
+                self.transposed_notes[original_name] = transposed_name
+            return transposed
         
-        # LOGICA SPECIALE per C e C# (esclusi C3/C#3 originali)
+        # LOGICA SPECIALE per C e C# (esclusi C3/C#3 originali già gestiti sopra)
         if (note_class == 0 or note_class == 1) and highest_c is not None:
             # Il C/C# più alto deve diventare C3 (48) o C#3 (49)
             target_note = 48 if note_class == 0 else 49  # C3 o C#3
@@ -369,6 +386,109 @@ class NWN2TKLConverter:
         # FORMATO COMPATTO: C#3--------F2------ (no spazi)
         return ''.join(tkl_sequence)
     
+    def build_tkl_multi_tracks(self, notes, multiplier, max_tracks=3):
+        """Costruisce fino a 3 tracce separate per note simultanee
+        
+        Separa note simultanee su tracce diverse invece di scriverle compatte.
+        NWN2 supporta fino a 3 TRACK per INSTRUMENT.
+        
+        Args:
+            notes: Lista note da convertire
+            multiplier: Moltiplicatore tempo
+            max_tracks: Numero massimo tracce (default 3 per NWN2)
+            
+        Returns:
+            Lista di stringhe TKL, una per traccia
+        """
+        if not notes:
+            return [""]
+        
+        sorted_notes = sorted(notes, key=lambda x: (x['start'], x['note']))
+        
+        # Raggruppa note per tempo (stesso sistema di build_tkl_track)
+        TIME_TOLERANCE = 100
+        note_groups = []
+        current_group = []
+        group_last_time = None
+        
+        for note_data in sorted_notes:
+            note_start = note_data['start']
+            
+            if group_last_time is None:
+                group_last_time = note_start
+                current_group = [note_data]
+            elif abs(note_start - group_last_time) <= TIME_TOLERANCE:
+                current_group.append(note_data)
+                group_last_time = note_start
+            else:
+                note_groups.append({
+                    'start': current_group[0]['start'],
+                    'notes': current_group
+                })
+                group_last_time = note_start
+                current_group = [note_data]
+        
+        if current_group:
+            note_groups.append({
+                'start': current_group[0]['start'],
+                'notes': current_group
+            })
+        
+        # Crea max_tracks tracce vuote
+        tracks = [[] for _ in range(max_tracks)]
+        last_time = 0
+        
+        for group in note_groups:
+            start_time = group['start']
+            notes_at_time = group['notes']
+            
+            # Calcola pause prima di queste note
+            gap = start_time - last_time
+            gap_units = self.ticks_to_tkl_units(gap, multiplier) if gap > 0 else 0
+            
+            # Ordina note per pitch (decrescente: più alta = TRACK_1)
+            sorted_group = sorted(notes_at_time, key=lambda x: x['note'], reverse=True)
+            
+            # Prendi max max_tracks note (scarta le altre se più di 3)
+            selected_notes = sorted_group[:max_tracks]
+            
+            # Calcola durata massima del gruppo
+            max_duration = max(n['duration'] for n in selected_notes)
+            duration_units = self.ticks_to_tkl_units(max_duration, multiplier)
+            
+            # Per ogni traccia
+            for track_idx in range(max_tracks):
+                # Aggiungi pause iniziali
+                if gap_units > 0:
+                    tracks[track_idx].extend(['-'] * gap_units)
+                
+                # Se c'è una nota per questa traccia
+                if track_idx < len(selected_notes):
+                    note_data = selected_notes[track_idx]
+                    note_name = self.midi_note_to_name(note_data['note'])
+                    tracks[track_idx].append(note_name)
+                    
+                    # Aggiungi pause per durata
+                    if duration_units > 1:
+                        tracks[track_idx].extend(['-'] * (duration_units - 1))
+                else:
+                    # Nessuna nota, solo pause per sincronizzare
+                    tracks[track_idx].extend(['-'] * duration_units)
+            
+            last_time = start_time + max_duration
+        
+        # Converti liste in stringhe e rimuovi tracce vuote
+        tkl_tracks = []
+        for track in tracks:
+            if track and any(item != '-' for item in track):
+                tkl_tracks.append(''.join(track))
+        
+        # Se nessuna traccia ha note, ritorna almeno una traccia vuota
+        if not tkl_tracks:
+            tkl_tracks = ['']
+        
+        return tkl_tracks
+    
     def separate_melody_accompaniment(self):
         """Separa intelligentemente melodia da accompagnamento
         
@@ -551,12 +671,26 @@ class NWN2TKLConverter:
         
         mid.save(output_file)
     
-    def convert_to_tkl(self, output_file, separate_melody=False, language='en'):
-        """Convert MIDI to TKL format with multilingual support"""
+    def convert_to_tkl(self, output_file, separate_melody=False, multi_track=False, language='en'):
+        """Convert MIDI to TKL format with multilingual support
+        
+        Args:
+            output_file: Path file TKL output
+            separate_melody: Se True, separa melodia e accompagnamento
+            multi_track: Se True, usa multi-track output (max 3 track per instrument)
+            language: Language for TKL output comments ('en' or 'it')
+            
+        Returns:
+            (tkl_file, midi_file, tempo, transposed_count)
+        """
         self.parse_midi()
         
         if not self.notes_by_track:
             raise Exception("No notes found in MIDI file" if language == 'en' else "Nessuna nota trovata nel file MIDI")
+        
+        # Multi-track e separate_melody non sono compatibili
+        if separate_melody and multi_track:
+            multi_track = False  # Disabilita multi-track
         
         self.highest_c = self.find_highest_c_or_csharp()
         
@@ -615,10 +749,19 @@ class NWN2TKLConverter:
                     output.append(f"INSTRUMENT_{inst_idx}")
                     output.append(f"# {t('tkl_channel', language, channel=channel, count=len(notes))}")
                     output.append("")
-                    tkl_track = self.build_tkl_track(notes, multiplier)
-                    output.append(f"TRACK_1:")
-                    output.append(tkl_track)
-                    output.append("")
+                    
+                    if multi_track:
+                        tkl_tracks = self.build_tkl_multi_tracks(notes, multiplier)
+                        for track_idx, track_content in enumerate(tkl_tracks, start=1):
+                            output.append(f"TRACK_{track_idx}:")
+                            output.append(track_content)
+                            output.append("")
+                    else:
+                        tkl_track = self.build_tkl_track(notes, multiplier)
+                        output.append(f"TRACK_1:")
+                        output.append(tkl_track)
+                        output.append("")
+                    
                     output.append("")
         else:
             channels = self.organize_by_channel()
@@ -627,10 +770,21 @@ class NWN2TKLConverter:
                 output.append(f"INSTRUMENT_{inst_idx}")
                 output.append(f"# {t('tkl_channel', language, channel=channel, count=len(notes))}")
                 output.append("")
-                tkl_track = self.build_tkl_track(notes, multiplier)
-                output.append(f"TRACK_1:")
-                output.append(tkl_track)
-                output.append("")
+                
+                if multi_track:
+                    # Usa multi-track output
+                    tkl_tracks = self.build_tkl_multi_tracks(notes, multiplier)
+                    for track_idx, track_content in enumerate(tkl_tracks, start=1):
+                        output.append(f"TRACK_{track_idx}:")
+                        output.append(track_content)
+                        output.append("")
+                else:
+                    # Usa single-track compact output
+                    tkl_track = self.build_tkl_track(notes, multiplier)
+                    output.append(f"TRACK_1:")
+                    output.append(tkl_track)
+                    output.append("")
+                
                 output.append("")
         
         output.append("")
